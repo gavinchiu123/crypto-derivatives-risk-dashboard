@@ -4,7 +4,7 @@
 
 [Interactive dashboard (GitHub Pages)](https://gavinchiu123.github.io/crypto-derivatives-risk-dashboard/) · [繁體中文](README_zh-TW.md) · [Model design log](MODEL_DESIGN_LOG.md)
 
-> **Public edition: synthetic data only.** The dashboard illustrates risk methodology and is not a live market feed, a production system, or an investment signal. All public demo observations are independently generated; book-depth and fill scenarios are scripted. No original exchange market data or private research outputs are distributed.
+> **Public edition: synthetic data only.** The dashboard illustrates risk methodology and is not a live market feed, a production system, or an investment signal. All public demo observations are independently generated; book-depth and fill scenarios are scripted. No original exchange market data are distributed.
 
 ## What this project demonstrates
 

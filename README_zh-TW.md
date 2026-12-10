@@ -1,10 +1,10 @@
 # 加密貨幣衍生品市場風控 Dashboard
 
-**Gavin Chiu｜作品集 03｜量化風控研究原型**
+**Gavin Chiu｜作品集 03｜量化風控研究原型
 
 [互動式 Dashboard](https://gavinchiu123.github.io/crypto-derivatives-risk-dashboard/) · [English README](README.md)
 
-**公開版全部使用獨立生成的合成資料。** 非真實交易所行情、非即時監控、非投資訊號。原始 OKX 研究資料、HTML、回測及私人求職資料不公開；原始擷取程式保留供審閱，公開 CLI 僅允許指定離線輸入。
+**公開版全部使用獨立生成的合成資料。** 非真實交易所行情、非即時監控、非投資訊號。原始 OKX 研究資料、HTML、回測資料不公開；原始擷取程式保留供審閱，公開 CLI 僅允許指定離線輸入。
 
 ## 研究架構
 

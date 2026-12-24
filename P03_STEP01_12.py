@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """Portfolio 03 | STEP 01–12 可重現研究原型。
-公開版：python make_demo.py --out demo_input.zip
-離線：python P03_STEP01_12.py --source demo_input.zip --out reproduced
-保留原始資料擷取函式供程式審閱；CLI 不啟用網路擷取。
+離線：python P03_STEP01_12.py --source Portfolio_03_STEP01_08.zip --out results
+重新取得公開市場資料：python P03_STEP01_12.py --out results
 只讀公開資料，不交易。STEP 12 求職文件由作品集附件提供。
 """
 import argparse
@@ -567,7 +566,6 @@ def validate_and_visualize(source, output_dir):
         stress=read('slippage_test.csv'); depth=read('market_depth.csv')
         quality=read('quality_report.csv'); api=read('api_log.csv')
         config=json.loads(z.read('model_config.json'))
-    synthetic = config.get('source') == 'synthetic_demo'
     for c in ['asof_time','oi_available','funding_available']:
         m[c]=pd.to_datetime(m[c],utc=True,errors='coerce')
     m=m.sort_values('asof_time').reset_index(drop=True)
@@ -641,13 +639,37 @@ def validate_and_visualize(source, output_dir):
 
     # STEP 09-F | R011：大型壓力測試的觀察範圍不足提示，與 R005 的核心 100 萬 U 警報分開。
     # 不能據有限檔位推斷整個市場沒有更多流動性；不更改原始模型分數。
+    # Alert detail 同時寫入 CSV 與網頁，缺值時保留原判定。
+    def val(x, n=2, unit='%'):
+        return f'{x:,.{n}f}{unit}' if pd.notna(x) else '無資料'
+    row=m.iloc[-1]
+    fund=val(row.funding_daily_pct,5)
+    oi=val(row.oi_change_1h_pct)
+    ret=val(row.return_1h_pct)
+    rv=val(row.rvol_24h,2,'×')
+    liq=val(live.score_liquidity,0,'')
+    reasons={
+        'R001':f'多頭擁擠｜日化費率 {fund} · OI 1h {oi}｜費率 ≥ 0.30% 且 OI ≥ 5%',
+        'R002':f'空頭擁擠｜日化費率 {fund} · OI 1h {oi}｜費率 ≤ −0.30% 且 OI ≥ 5%',
+        'R003':f'多頭清算壓力｜1h {ret} · OI {oi} · RVOL {rv}｜報酬 ≤ −3%、OI ≤ −10% 且量比 ≥ 3×',
+        'R004':f'空頭清算壓力｜1h {ret} · OI {oi} · RVOL {rv}｜報酬 ≥ 3%、OI ≤ −10% 且量比 ≥ 3×',
+        'R005':f'流動性｜評分 {liq} / 100 · 100 萬 USDT 測試｜≥ 50 分觸發，任一方向無法全額成交升為 CRITICAL',
+        'R006':f'成交價偏離｜Last / Index − 1 為 {val(live.last_index_deviation_pct,4)}｜絕對值 ≥ 0.50%',
+        'R007':f'價格振幅｜1h {val(row.intrabar_range_pct)}｜振幅 ≥ 5%',
+        'R008':f'成交量異常｜RVOL {rv}｜量比 ≥ 3× 或 ≤ 0.30×',
+        'R009':f'持倉異動｜OI 1h {oi}｜變動絕對值 ≥ 10%',
+        'R010':f'資料品質｜{live.data_health} · 覆蓋率 {val(live.coverage_pct,0)}｜非 PASS 觸發'
+                + (f' · {live.diagnostics}' if pd.notna(live.diagnostics) else '')
+    }
+    la['detail']=la.rule_id.map(reasons)
+    la.loc[la.status.eq('UNKNOWN'),'detail']='資料不足或逾時，無法判定。'+la.detail
     large=stress[stress.target_notional_usdt.eq(5_000_000)]
     for side in ['BUY','SELL']:
         ss=large[large.side.eq(side)]
         if len(ss)!=1 or pd.isna(ss.iloc[0].fill_ratio_pct): status='UNKNOWN'; detail='Missing stress result'
         else:
             ratio=float(ss.iloc[0].fill_ratio_pct); status='ADVISORY' if ratio<99.999 else 'CLEAR'
-            detail=f'{side} 5M displayed-book fill: {ratio:.2f}%; finite book levels, not execution guarantee'
+            detail=f'{side} · 500 萬 USDT｜可見委託簿模擬成交率 {ratio:.2f}% · 低於 99.999% 提示'
         la=pd.concat([la,pd.DataFrame([dict(rule_id='R011_'+side,status=status,severity='ADVISORY' if status=='ADVISORY' else '',evaluated_at=live.evaluated_at,scope='displayed_book_stress',detail=detail)])],ignore_index=True)
     la.to_csv(out/'latest_alerts_v2.csv',index=False)
     # 最劇烈的一小時：僅作資料內部事件復盤，不將其冒充已查證的外部新聞或清算事件。
@@ -678,21 +700,84 @@ def validate_and_visualize(source, output_dir):
     def table(df):return df.to_html(index=False,border=0,na_rep='—',float_format=lambda x:f'{x:,.4f}',escape=True)
     def kpi(label,value,note=''):return f'<div class="kpi"><small>{esc(label)}</small><strong>{esc(value)}</strong><span>{esc(note)}</span></div>'
     score=var_summary.iloc[0]; grade=live.risk_grade
-    kpis=''.join([kpi('Market risk score',fmt(live.market_risk_score)+' / 100',grade+' · candidate model'),kpi('Module coverage',fmt(live.coverage_pct,0)+'%','Mixed-frequency snapshot'),kpi('Last price',fmt(live.last_price)+' U','Saved price'),kpi('VaR exceedance',fmt(score.breach_rate_pct,1)+'%',f'{int(score.breaches)}/{int(score.n)} · target 5%')])
+    kpis=''.join([kpi('Market risk score',fmt(live.market_risk_score)+' / 100',grade+' · candidate model'),kpi('Module coverage',fmt(live.coverage_pct,0)+'%','Mixed-frequency snapshot'),kpi('Last Price',fmt(live.get('last_price'),1),'USDT · Saved price'),kpi('VaR exceedance',fmt(score.breach_rate_pct,1)+'%',f'{int(score.breaches)}/{int(score.n)} · target 5%')])
     bars=''.join(f'<div class="factor"><span>{esc(k)} · {w}% weight</span><b>{fmt(live["score_"+k],0)}</b><div class="track"><i style="width:{float(live["score_"+k]) if pd.notna(live["score_"+k]) else 0}%"></i></div></div>' for k,w in weights.items())
     page='''<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>P03 | Market Risk V2</title><style>
     *{box-sizing:border-box}body{margin:0;background:#0b1220;color:#e1eaf6;font:15px/1.6 system-ui,sans-serif}main{max-width:1240px;margin:auto;padding:28px}h1{font-size:32px;line-height:1.15;margin:8px 0}h2{font-size:20px;margin:0 0 15px}p{color:#b3c0d1}.eyebrow,small{color:#9cb0c6;letter-spacing:.06em}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:12px}.kpi,section{background:#111a28;border:1px solid #29384c;border-radius:12px;padding:20px;margin-bottom:15px}.kpi strong{font-size:29px;display:block;line-height:1.5}.kpi span{color:#a8b6c9;font-size:12px}.factor{margin:12px 0}.factor b{float:right}.track{height:8px;background:#243348;border-radius:5px;overflow:hidden}.track i{display:block;height:100%;background:#75a9db}.scroll{overflow:auto}table{border-collapse:collapse;width:100%;font-size:13px}td,th{padding:9px;text-align:left;border-bottom:1px solid #29384c;white-space:nowrap}th{color:#9cb0c6}.notice{border-left:4px solid #e7b86e;padding:4px 12px;color:#eed6ae}footer{color:#9cb0c6;font-size:12px} @media(max-width:600px){main{padding:12px}h1{font-size:25px}section{padding:12px}}</style><main>'''
     page+=f'<div class="eyebrow">PORTFOLIO 03 / MARKET RISK INTELLIGENCE / V2</div><h1>Crypto Derivatives Risk Monitor</h1><p>OKX · BTC-USDT-SWAP · saved snapshot {esc(live.evaluated_at)} · UTC · OFFLINE / NOT LIVE</p><div class="grid">{kpis}</div>'
     page+=f'<section><h2>01 / Risk factor breakdown</h2>{bars}<p>Original V0.2 candidate score; no recalibration. Historical components and instantaneous book quotes have different timestamps.</p></section>'
-    page+=f'<section><h2>02 / Alert center</h2><div class="scroll">{table(la[["rule_id","status","severity","detail"]])}</div><p class="notice">R011 is an advisory about observed-book coverage at 5M, not confirmed market liquidity exhaustion. R005 remains the original 1M rule.</p></section>'
+    # 顯示快照價格，模擬器僅在頁面內運算，不覆寫歷史資料。
+    prices=''.join(kpi(label,val(live.get(key),1,''),note) for label,key,note in [
+        ('Last Price','last_price','最新成交價 · USDT'),('Mark Price','mark_price','標記價格 · USDT'),
+        ('Index Price','index_price','指數價格 · USDT')])
+    prices+=kpi('Last vs Index',val(live.last_index_deviation_pct,4),'R006 · ±0.50%')
+    base=live.get('index_price')
+    if pd.isna(base) or base<=0: base=row.close
+    page+=f'<section id="alerts"><h2>02 / Alert Center</h2><div class="grid">{prices}</div>'
+    page+=f'<p>快照 · {esc(live.evaluated_at)}<br>小時指標截至 {esc(m.iloc[-1].asof_time)} · 清算壓力為代理訊號</p>'
+    page+='<div class="scroll">'+table(la.sort_values("rule_id")[["rule_id","status","severity","detail"]])+'</div>'
+    page+='<p>R011 比較 500 萬 USDT 委託與可見深度。低於 99.999% 時提示，實際成交仍取決於當時掛單。</p></section>'
+    page+='''
+    <style>
+    #alerts td:last-child{white-space:normal;min-width:260px;line-height:1.75}
+    #alerts td:first-child{font-weight:700;color:#aaceff}
+    #alerts td:nth-child(2){color:#65dbc2}
+    #alerts tr:has(.warn){background:#302621}
+    #alerts td.warn,#lab .warn{color:#ffc178}
+    #alerts tr:hover{background:#1b2b40}
+    #alerts tr td:last-child{overflow-wrap:anywhere}
+    #lab{border-color:#366887}
+    #lab label{display:inline-block;margin:5px 14px 14px 0;color:#b6cbe4}
+    #lab select,#lab input{display:block;margin-top:6px;padding:10px;border:1px solid #476182;border-radius:7px;background:#0b1220;color:white;font:inherit;width:100%}
+    #lab output{color:#65dbc2;font-weight:600}
+    @media(max-width:760px){
+    #alerts thead{display:none}#alerts tbody,#alerts table{display:block}
+    #alerts tr{display:flex;flex-wrap:wrap;border-bottom:1px solid #304259;padding:8px 0}
+    #alerts td{border:0;padding:4px}#alerts tr td:last-child{width:100%;min-width:0}
+    .kpi strong{font-size:24px}}
+    </style>
+    <section id="lab"><small>SCENARIO LAB / 離線模擬</small>
+    <h2>成交價與指數偏離測試</h2>
+    <p>以快照指數為起點，假設一小時後的市場變動及合約價差。只測試 R006，不影響上方警報、風險分數與下方回測。</p>
+    <label>情境<select id="scenario"><option>日常交易</option><option>市場同步下跌</option><option>合約急跌折價</option><option>合約急漲溢價</option></select></label>
+    <label>起始指數價格（USDT）<input id="anchor" type="number" min="100" max="10000000" step="0.1" value="BASE_PRICE"></label>
+    <div class="grid" id="quotes"></div><output aria-live="polite" id="verdict"></output></section>
+    <script>
+    (() => {
+    document.querySelectorAll('#alerts td:nth-child(2)').forEach(el=>{
+      if(el.textContent!=='CLEAR')el.classList.add('warn')
+    });
+    const $=id=>document.getElementById(id);
+    // 單位為基點，依序為指數變動、標記價相對指數偏差、成交價相對指數偏差。
+    const cases=[[14,-1.2,-1.6],[-412,-4.8,-8.7],[-183,-9.6,-63.7],[217,8.5,57.2]];
+    const tick=x=>Math.round(x*10)/10;
+    const fmt=x=>x.toLocaleString('en-US',{minimumFractionDigits:1,maximumFractionDigits:1});
+    function refresh(){
+      const start=$('anchor').valueAsNumber, out=$('verdict');
+      $('quotes').replaceChildren();
+      if(!Number.isFinite(start)||!$('anchor').validity.valid){
+        out.textContent='請輸入 100 至 10,000,000 USDT，最多一位小數';return
+      }
+      const [move,m,l]=cases[$('scenario').selectedIndex];
+      const index=tick(start*(1+move/10000)),mark=tick(index*(1+m/10000)),last=tick(index*(1+l/10000));
+      const gap=(last/index-1)*100,alarm=Math.abs(Math.round(last*10)-Math.round(index*10))*200>=Math.round(index*10);
+      for(const [name,price,desc] of [['Last Price',last,'成交價'],['Mark Price',mark,'標記價格'],['Index Price',index,'指數價格']]){
+        const card=document.createElement('div');card.className='kpi';
+        card.innerHTML='<small>'+name+'</small><strong>'+fmt(price)+'</strong><span>'+desc+' · USDT</span>';
+        $('quotes').append(card)
+      }
+      out.className=alarm?'warn':'';
+      out.textContent='R006 · '+(alarm?'TRIGGERED · HIGH':'CLEAR')+' ｜ Last vs Index '+gap.toFixed(4)+'% ｜ 指數變動 '+((index/start-1)*100).toFixed(2)+'%';
+    }
+    $('anchor').oninput=$('scenario').onchange=refresh;refresh()
+    })()
+    </script>'''.replace('BASE_PRICE',f'{base:.1f}')
+
     page+=f'<section><h2>03 / Market history &amp; model diagnostics</h2>{chart}<p>Core score maximum is 65; missing liquidity and dislocation history are not backfilled. OI publication delay is assumed, not verified.</p></section>'
     page+=f'<section><h2>04 / Liquidity stress testing</h2>{li_chart}<div class="scroll">{table(depth[["price_band_pct","bid_depth_usdt","ask_depth_usdt","full_coverage","order_book_imbalance"]])}</div><p>Incomplete depth is a lower bound. No full-fill slippage is shown for incomplete simulated fills.</p></section>'
     page+=f'<section><h2>05 / VaR validation &amp; sensitivity</h2><div class="scroll">{table(var_summary)}</div><p>Exact binomial p-values assume independent Bernoulli outcomes; serial dependence may invalidate that assumption. Split is descriptive only. No independent holdout or ES formal calibration.</p><div class="scroll">{table(sens)}</div></section>'
     page+=f'<section><h2>06 / Historical rule coverage</h2><div class="scroll">{table(summary.reset_index())}</div><p>No confirmed liquidation labels; alert frequency is not prediction accuracy. Reconciliation: {int(check.match.sum())}/{len(check)} statuses match.</p></section>'
     page+=f'<section><h2>07 / Data health</h2><div class="scroll">{table(quality)}</div><p>API log: {int(api.status.eq("PASS").sum())}/{len(api)} successful requests. 30-day RVOL unavailable. Historical order-book and price-dislocation observations unavailable.</p></section><footer>Research prototype · source: supplied STEP 01–08 ZIP · no independent market data verification · not a production monitoring service.</footer></main></html>'
-    if synthetic:
-        page=page.replace('OKX · BTC-USDT-SWAP · saved snapshot', 'SYNTHETIC DEMO · fictional perpetual contract · scenario time').replace('Saved price','Synthetic price').replace('Historical components and instantaneous book quotes have different timestamps.','Liquidity and dislocation scores are scripted snapshot examples; historical features are calculated from synthetic observations.').replace('Mixed-frequency snapshot','Illustrative snapshot').replace('API log: 0/0 successful requests','No API requests (synthetic)').replace('R005 remains the original 1M rule.','R005 is not simulated in this fixture.').replace('source: supplied STEP 01–08 ZIP','source: independently generated synthetic fixture').replace('no independent market data verification','not real market data')
-        page=page.replace('<main>', '<main><p class="notice"><strong>SYNTHETIC DATA ONLY</strong> — fictional observations and scripted liquidity scenario. Not exchange data, not live, not evidence of historical market performance.</p>',1)
     (out/'dashboard_v2.html').write_text(page,encoding='utf-8')
     report=dict(source=str(args.source.name),version='0.3-validation',rows=len(m),var=var_summary.to_dict('records'),rules_reconciled=int(check.match.sum()),historical_core_rows=int(m.historical_partial_points_65.notna().sum()),large_sell_fill_pct=float(large.loc[large.side.eq('SELL'),'fill_ratio_pct'].iloc[0]) if len(large.loc[large.side.eq('SELL')]) else None,limitations=['offline snapshot','historical liquidity and dislocation absent','no liquidation event labels','OI publication delay assumed','no independent out-of-sample validation'])
     (out/'validation_summary.json').write_text(json.dumps(report,indent=2,default=str),encoding='utf-8')
@@ -734,13 +819,11 @@ def main():
     out = args.out.resolve(); out.mkdir(parents=True, exist_ok=True)
     source = args.source
     if source is None:
-        parser.error('Public release: supply a synthetic or authorized local ZIP with --source. Network acquisition is not enabled by the CLI.')
+        raw = out / 'step01_08'
+        acquire_and_score(raw)
+        source = Path(shutil.make_archive(str(out / 'step01_08_snapshot'), 'zip', raw))
     validate_and_visualize(source, out / 'step09_11')
     incident_review(out / 'step09_11')
-    with __import__('zipfile').ZipFile(source) as z:
-        if __import__('json').loads(z.read('model_config.json')).get('source') == 'synthetic_demo':
-            report=out / 'step09_11' / 'incident_review.md'
-            report.write_text('# SYNTHETIC DEMO — not a real event\n\n'+report.read_text(encoding='utf-8').replace('資料集內部事件，未獨立查證成因','人工生成的模擬事件，非真實市場事件'),encoding='utf-8')
     print('STEP 01–11 analytical pipeline complete. STEP 12 documentation is provided separately.')
     print('Outputs:', out)
 
